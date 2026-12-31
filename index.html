@@ -810,6 +810,14 @@ select,.seg button,.olt-btn,button.chip{font-family:inherit;font-size:13px;font-
 #mom-table thead th{background:#e2e8f0;color:#0f172a;text-align:center;}
 #mom-table td.ok{background:#dcfce7;color:#14532d;} #mom-table td.bad{background:#fee2e2;color:#7f1d1d;}
 </style>
+<style>
+#mom-table td[data-k]{text-align:center!important;background:#fff;min-width:118px;}
+#mom-table thead th small{display:block;font-weight:500;font-size:10px;opacity:.75;text-transform:none;letter-spacing:0;}
+#mom-table .tap{font-size:12.5px;color:#0f172a;} #mom-table .tap .t{color:#64748b;}
+#mom-table .res{margin-top:4px;border-radius:5px;font-size:11.5px;font-weight:700;padding:1px 6px;color:#94a3b8;}
+#mom-table .res.ok{color:#14532d;background:linear-gradient(90deg,#86efac var(--w),#dcfce7 var(--w));}
+#mom-table .res.bad{color:#7f1d1d;background:linear-gradient(90deg,#fca5a5 var(--w),#fee2e2 var(--w));}
+</style>
 </head>
 <body>
 
@@ -906,7 +914,7 @@ select,.seg button,.olt-btn,button.chip{font-family:inherit;font-size:13px;font-
     <!-- ===================== OVERVIEW ===================== -->
     <div class="section active" id="sec-overview">
       <div class="panel">
-        <div class="flex-between"><h3 id="mom-title">Month on month: Target vs Achievement</h3><span class="small-muted">Right-click (mobile: long-press) a number to view its data</span><button class="btn ghost" id="mom-xlsx">Download Excel</button></div>
+        <div class="flex-between"><h3 id="mom-title">Month on month: Target vs Achievement</h3><span class="small-muted">Click a number to view its data</span><button class="btn ghost" id="mom-xlsx">Download Excel</button></div>
         <div class="tbl-wrap" style="overflow:auto;"><table id="mom-table"></table></div>
       </div>
       <div class="panel" style="margin-top:16px;">
@@ -5464,18 +5472,23 @@ function renderMomTable(){
   const cols = [["installation","Installation"],["paidSales","Paid Sales"],["growth","Growth"],["churn","Churn",true],["active","Active Customers"],["revenue","Revenue (Rs)"],["retention","Retention %",false,true],["winback","Winback %",true,true],["sixG","6G Upgrades"]];
   const data = BS_MONTHS.map(m=>momValues(m, olt));
   const show = (v,isPct) => (v===null||v===undefined) ? "-" : (isPct ? fmtPct(v) : fmtNum(v));
+  const xl = [["Month"].concat(cols.flatMap(c=>[c[1]+" Target", c[1]+" Ach", c[1]+(c[3]?" Diff":" %")]))];
   const cells = (t,a,lower,isPct,k,m) => {
     let cls="", p="-";
     if(t!==null && t!==undefined && a!==null){
       cls = (lower ? a<=t : a>=t) ? "ok" : "bad";
       if(isPct) p = (a-t>=0?"+":"")+(a-t).toFixed(1); else if(t>0) p = fmtPct(a/t*100); 
     }
-    const tag = ` data-k="${k}" data-m="${m}" title="Right-click: view data"`;
-    return `<td${tag}>${show(t,isPct)}</td><td${tag}>${show(a,isPct)}</td><td${tag} class="${cls}">${p}</td>`;
+    const tag = ` data-k="${k}" data-m="${m}" title="Click: view data"`;
+    xl[xl.length-1].push(t===null||t===undefined ? "" : t, a===null ? "" : a, p==="-" ? "" : p);
+    const w = (cls && !isPct && t>0) ? Math.max(0, Math.min(100, a/t*100)) : 0;
+    return `<td${tag}><div class="tap"><span class="t">${show(t,isPct)}</span> / <b>${show(a,isPct)}</b></div>`
+      + (cls ? `<div class="res ${cls}" style="--w:${w}%">${p}</div>` : '<div class="res">-</div>') + '</td>';
   };
-  let h = '<thead><tr><th rowspan="2">Month</th>' + cols.map(c=>`<th colspan="3">${c[1]}</th>`).join("") + '</tr><tr>' + cols.map(c=>`<th>Target</th><th>Ach</th><th>${c[3]?"Diff":"Ach %"}</th>`).join("") + '</tr></thead><tbody>';
-  BS_MONTHS.forEach((m,i)=>{ h += `<tr><td class="mom-m">${m}</td>` + cols.map(c=>cells(data[i][c[0]][0], data[i][c[0]][1], c[2], c[3], c[0], m)).join("") + '</tr>'; });
+  let h = '<thead><tr><th>Month</th>' + cols.map(c=>`<th>${c[1]}<small>Target / Ach / ${c[3]?"Diff":"%"}</small></th>`).join("") + '</tr></thead><tbody>';
+  BS_MONTHS.forEach((m,i)=>{ xl.push([m]); h += `<tr><td class="mom-m">${m}</td>` + cols.map(c=>cells(data[i][c[0]][0], data[i][c[0]][1], c[2], c[3], c[0], m)).join("") + '</tr>'; });
   // total: only months that have actual data
+  xl.push(["Total"]);
   h += '<tr><td class="mom-m">Total</td>' + cols.map(([k,,lower,isPct])=>{
     const v = data.map(d=>d[k]).filter(x=>x[1]!==null);
     if(!v.length) return cells(null,null,lower,isPct,k,"Total");
@@ -5488,7 +5501,8 @@ function renderMomTable(){
   document.getElementById("mom-title").textContent = "Month on month: Target vs Achievement, " + (olt==="ALL"?"All OLT":olt) + ", FY " + STATE.fy;
   document.getElementById("mom-xlsx").onclick = ()=>{
     if(typeof XLSX==="undefined"){ showAlertModal("Excel library is still loading. Try again."); return; }
-    XLSX.writeFile(XLSX.utils.table_to_book(document.getElementById("mom-table"), {sheet:"Target vs Ach", raw:true}), "target_vs_ach_"+olt+".xlsx");
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(xl), "Target vs Ach");
+    XLSX.writeFile(wb, "target_vs_ach_"+olt+".xlsx");
   };
 }
 
@@ -6080,6 +6094,30 @@ document.addEventListener("DOMContentLoaded", init);
     e.preventDefault(); openData(td.dataset.k, td.dataset.m, td.dataset.s);
   });
   document.addEventListener("keydown", e=>{ if(e.key==="Escape") close(); });
+})();
+</script>
+<style>
+.dd-panel > .flex-between{cursor:pointer;}
+.dd-panel > .flex-between h3::after{content:" \25BE";}
+.dd-panel.dd-closed > .flex-between h3::after{content:" \25B8";}
+.dd-panel.dd-closed > :not(.flex-between), .dd-panel.dd-closed > .flex-between > :not(h3){display:none!important;}
+.dd-panel.dd-closed > .flex-between, .dd-panel.dd-closed h3{margin-bottom:0!important;}
+</style>
+<script>
+(function(){
+  ["mom-table","staff-table","src-table","beh-table"].forEach(id=>{
+    const panel = document.getElementById(id).closest(".panel"), head = panel.querySelector(".flex-between");
+    panel.classList.add("dd-panel","dd-closed");
+    head.tabIndex = 0; head.setAttribute("role","button"); head.setAttribute("aria-expanded","false");
+    const toggle = ()=> head.setAttribute("aria-expanded", String(!panel.classList.toggle("dd-closed")));
+    head.addEventListener("click", e=>{ if(!e.target.closest("button")) toggle(); });
+    head.addEventListener("keydown", e=>{ if(e.target===head && (e.key==="Enter"||e.key===" ")){ e.preventDefault(); toggle(); } });
+  });
+  // drill down on normal click too (same popup as right-click)
+  document.addEventListener("click", e=>{
+    const td = e.target.closest && e.target.closest("#mom-table td[data-k], #staff-table td[data-k], #src-table td[data-k], #beh-table td[data-k]");
+    if(td) td.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true, cancelable:true}));
+  });
 })();
 </script>
 </body>
