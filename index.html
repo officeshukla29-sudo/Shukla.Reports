@@ -813,6 +813,7 @@ select,.seg button,.olt-btn,button.chip{font-family:inherit;font-size:13px;font-
 <style>
 #mom-table td[data-k]{text-align:center!important;background:#fff;min-width:118px;}
 #mom-table thead th small{display:block;font-weight:500;font-size:10px;opacity:.75;text-transform:none;letter-spacing:0;}
+#mom-table .cnt{margin-top:3px;font-size:11px;color:#475569;}
 #mom-table .tap{font-size:12.5px;color:#0f172a;} #mom-table .tap .t{color:#64748b;}
 #mom-table .res{margin-top:4px;border-radius:5px;font-size:11.5px;font-weight:700;padding:1px 6px;color:#94a3b8;}
 #mom-table .res.ok{color:#14532d;background:linear-gradient(90deg,#86efac var(--w),#dcfce7 var(--w));}
@@ -915,6 +916,7 @@ select,.seg button,.olt-btn,button.chip{font-family:inherit;font-size:13px;font-
     <div class="section active" id="sec-overview">
       <div class="panel">
         <div class="flex-between"><h3 id="mom-title">Month on month: Target vs Achievement</h3><span class="small-muted">Click a number to view its data</span><button class="btn ghost" id="mom-xlsx">Download Excel</button></div>
+        <div id="data-check" class="small-muted" style="margin-bottom:8px;"></div>
         <div class="tbl-wrap" style="overflow:auto;"><table id="mom-table"></table></div>
       </div>
       <div class="panel" style="margin-top:16px;">
@@ -1052,6 +1054,8 @@ select,.seg button,.olt-btn,button.chip{font-family:inherit;font-size:13px;font-
 
     <!-- ===================== EXECUTIVE SUMMARY ===================== -->
     <div class="section" id="sec-summary">
+      <div id="ex-root"></div>
+      <div style="display:none">
       <div class="panel" id="es-hero" style="background:linear-gradient(120deg,#0a2a5e 0%,#123a7a 55%,#1a4a9a 100%);color:#fff;border:none;padding:18px 22px;">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;">
           <div>
@@ -1159,6 +1163,7 @@ select,.seg button,.olt-btn,button.chip{font-family:inherit;font-size:13px;font-
         <h3>Revenue Composition &mdash; by transaction type, selected scope</h3>
         <div class="tbl-wrap"><table id="es-revtype-table"><thead></thead><tbody></tbody></table></div>
       </div>
+    </div>
     </div>
 
 
@@ -1910,7 +1915,9 @@ function classifyBehaviour(oltFilter){
   // and Winback = days late >= 30, i.e. ACTUAL DIFF <= -30 (any magnitude beyond that,
   // -45, -2000, -3000, all still count — the more negative, the more overdue).
   pb.forEach(r=>{
-    const rawDiff = toNum(r["ACTUAL DIFF"]);
+    // gap = expiry date - renew date (negative = late); ACTUAL DIFF only when a date is missing
+    const exp = parseFlexDate(r["PREVIOUS INVOICE EXPIRY DATE"]), ren = parseFlexDate(r["RECENT INVOICE RENEW DATE"]);
+    const rawDiff = (exp && ren) ? Math.round((new Date(exp.getFullYear(),exp.getMonth(),exp.getDate()) - new Date(ren.getFullYear(),ren.getMonth(),ren.getDate()))/86400000) : toNum(r["ACTUAL DIFF"]);
     const daysLate = isNaN(rawDiff) ? NaN : Math.max(0, -rawDiff);
     const olt = r.OLT;
     updateMaxGap(olt, daysLate);
@@ -2282,7 +2289,7 @@ function themeChartConfig(cfg){
     tb.dataset.enh=sig;
     // reset previous enhancements
     tb.querySelectorAll(".enh-chip,.enh-delta,.enh-meter,.enh-rank").forEach(n=>{ if(n.matches(".enh-chip,.enh-delta")) n.replaceWith(document.createTextNode(n.textContent)); else n.remove(); });
-    if(tb.closest("#mom-table, #staff-table, #src-table, #beh-table")) return;
+    if(tb.closest("#mom-table, #staff-table, #src-table, #beh-table, #ex-root")) return;
     tb.querySelectorAll("td.enh-bar").forEach(td=>{td.classList.remove("enh-bar","neg");td.style.removeProperty("--w");});
     const isTotal=r=>/^(total|branch total|grand)/i.test((r.cells[0]?.textContent||"").trim());
     const body=rows.filter(r=>!isTotal(r));
@@ -5124,6 +5131,7 @@ function typeToStoreKey(typeId){
 }
 
 async function fbSaveBatch(typeId, month, fy, rows){
+  if(typeId==="billing") return bigSync();
   if(!fbAvailable()) return false;
   try{
     const id = typeId + "__" + (month||"na") + "__" + (fy||"na").replace("/","-");
@@ -5133,6 +5141,7 @@ async function fbSaveBatch(typeId, month, fy, rows){
   }catch(err){ console.warn("fbSaveBatch failed", err); setSyncStatus("off", err.code||err.message); return false; }
 }
 async function fbSaveMeta(id, payload){
+  if(id==="forecast") return bigSync();
   if(!fbAvailable()) return false;
   try{
     const ref = window.__fb.doc(window.__fb.db, FB_META_COL, id);
@@ -5148,6 +5157,7 @@ async function fbFetchAllRaw(){
     const batches = {}; // key -> {rows, type, month, fy}
     batchesSnap.forEach(d=>{
       const data = d.data();
+      if(data.type==="billing" || String(data.type).startsWith("v2_")) return;
       const key = data.type+"|"+(data.month||"na")+"|"+(data.fy||"na");
       batches[key] = data;
     });
@@ -5178,8 +5188,8 @@ async function fbFetchAllRaw(){
 
 function localBatchGroups(){
   const groups = {};
-  const keyToType = { installations:"installation", paidSales:"paidSales", paymentBehaviour:"billing", growthChurn:"growthChurn" };
-  ["installations","paidSales","paymentBehaviour","growthChurn"].forEach(storeKey=>{
+  const keyToType = { installations:"installation", paidSales:"paidSales", growthChurn:"growthChurn" };
+  ["installations","paidSales","growthChurn"].forEach(storeKey=>{
     STORE[storeKey].forEach(r=>{
       const typeId = keyToType[storeKey];
       const key = typeId+"|"+(r.bsMonth||"na")+"|"+(r.bsFY||"na");
@@ -5197,6 +5207,7 @@ function localBatchGroups(){
 // by an older/emptier cloud snapshot.
 async function fbReconcile(silent){
   if(!fbAvailable()) return false;
+  await bigReady;
   if(!silent) setSyncStatus("busy", "syncing...");
   const cloud = await fbFetchAllRaw();
   if(cloud===null){ return false; } // fbFetchAllRaw already set an error status
@@ -5255,43 +5266,8 @@ async function fbReconcile(silent){
     STORE.technicalData = cloud.technicalData; pulled++;
   }
 
-  // forecast: keyed by "Month|FY" — merge missing keys either direction. On a conflict
-  // (same key, different content on both sides), prefer whichever side was imported
-  // MORE RECENTLY (via forecastMeta timestamps), not whichever has more rows. A fresh,
-  // intentional re-import of a month's forecast fully REPLACES that key (doImport does
-  // STORE.forecast[key] = rows, not an append) and can legitimately end up with the same
-  // or fewer rows than before (corrected export, different dedupe result, etc.) — "richer
-  // wins" would silently overwrite that brand-new import with stale cloud data the moment
-  // a background reconcile ran, which looked like the just-imported data "flying away".
-  // Row-count is kept only as a fallback for keys with no timestamp on either side (older
-  // data saved before this fix existed).
-  const localForecastKeys = Object.keys(STORE.forecast);
-  const cloudForecast = cloud.forecast || {};
-  const cloudForecastKeys = Object.keys(cloudForecast);
-  const localForecastMeta = STORE.forecastMeta || (STORE.forecastMeta = {});
-  const cloudForecastMeta = cloud.forecastMeta || {};
-  const allFcKeys = new Set([...localForecastKeys, ...cloudForecastKeys]);
-  let forecastChanged = false;
-  allFcKeys.forEach(k=>{
-    const lRows = STORE.forecast[k];
-    const cRows = cloudForecast[k];
-    const lAt = localForecastMeta[k], cAt = cloudForecastMeta[k];
-    if(lRows && !cRows){ /* push handled below in bulk */ }
-    else if(cRows && !lRows){ STORE.forecast[k] = cRows; if(cAt) localForecastMeta[k] = cAt; forecastChanged = true; }
-    else if(lRows && cRows){
-      if(lAt && cAt){
-        if(cAt > lAt){ STORE.forecast[k] = cRows; localForecastMeta[k] = cAt; forecastChanged = true; }
-        // lAt >= cAt: local is the same import or newer — keep local as-is.
-      } else if(!lAt && !cAt && cRows.length > lRows.length){
-        // Neither side has a timestamp (pre-fix data) — fall back to the old richer-wins heuristic.
-        STORE.forecast[k] = cRows; forecastChanged = true;
-      }
-      // One side has a timestamp and the other doesn't: trust the timestamped (newer-code) side, i.e. keep it as-is.
-    }
-  });
-  if(forecastChanged) pulled++;
-  const needsForecastPush = localForecastKeys.some(k=> STORE.forecast[k]!==cloudForecast[k]);
-  if(needsForecastPush){ const ok = await fbSaveMeta("forecast", {data: STORE.forecast, meta: STORE.forecastMeta}); ok?pushed++:failed++; }
+  // Billing and Forecast: one record per month, latest import wins
+  if(!(await bigSync())) failed++;
 
   // targets: cloud wins only if local hasn't been changed since last successful sync in this session;
   // simplest safe rule — if cloud has targets and local still equals the shipped defaults, take cloud.
@@ -5478,19 +5454,21 @@ function momValues(month, olt){
       churn:[tgt("churn"), gc? gm.churn : null],
       active:[tgt("active"), gc? gm.active : null],
       revenue:[tgt("revenue"), rev.count? rev.total : null],
-      retention:[tgt("retention"), due&&hasBill? beh.retentionPct : null, miss],
-      winback:[tgt("winback"), due&&hasBill? beh.winbackPct : null, miss],
+      retention:[tgt("retention"), due&&hasBill? beh.retentionPct : null, miss, due&&hasBill? [beh.counts.RET, due] : null],
+      winback:[tgt("winback"), due&&hasBill? beh.winbackPct : null, miss, due&&hasBill? [beh.counts.WIN, due] : null],
+      ns:[7, due&&hasBill? beh.counts.NS/due*100 : null, miss, due&&hasBill? [beh.counts.NS, due] : null],
       sixG:[(olt==="ALL" && TARGETS.sixGMonthly)? TARGETS.sixGMonthly[monthIdx(month)] : null, six.total? six.upgrades : null]
     };
   } finally { STATE.month = sm; }
 }
 function renderMomTable(){
   const olt = STATE.olt;
-  const cols = [["installation","Installation"],["paidSales","Paid Sales"],["growth","Growth"],["churn","Churn",true],["active","Active Customers"],["revenue","Revenue (Rs)"],["retention","Retention %",false,true],["winback","Winback %",true,true],["sixG","6G Upgrades"]];
+  const cols = [["installation","Installation"],["paidSales","Paid Sales"],["growth","Growth"],["churn","Churn",true],["active","Active Customers"],["revenue","Revenue (Rs)"],["retention","Retention %",false,true],["winback","Winback %",true,true],["ns","NS %",true,true],["sixG","6G Upgrades"]];
   const data = BS_MONTHS.map(m=>momValues(m, olt));
   const show = (v,isPct) => (v===null||v===undefined) ? "-" : (isPct ? fmtPct(v) : fmtNum(v));
   const xl = [["Month"].concat(cols.flatMap(c=>[c[1]+" Target", c[1]+" Ach", c[1]+(c[3]?" Diff":" %")]))];
-  const cells = (t,a,lower,isPct,k,m,why) => {
+  const cells = (t,a,lower,isPct,k,m,why,n) => {
+    const count = n ? `<div class="cnt"><b>${fmtNum(n[0])}</b> / ${fmtNum(n[1])}</div>` : "";
     let cls="", p="-";
     if(t!==null && t!==undefined && a!==null){
       cls = (lower ? a<=t : a>=t) ? "ok" : "bad";
@@ -5500,10 +5478,10 @@ function renderMomTable(){
     xl[xl.length-1].push(t===null||t===undefined ? "" : t, a===null ? "" : a, p==="-" ? "" : p);
     const w = (cls && !isPct && t>0) ? Math.max(0, Math.min(100, a/t*100)) : 0;
     return `<td${tag}><div class="tap"><span class="t">${show(t,isPct)}</span> / <b>${show(a,isPct)}</b></div>`
-      + (cls ? `<div class="res ${cls}" style="--w:${w}%">${p}</div>` : '<div class="res">'+(why||"-")+'</div>') + '</td>';
+      + (cls ? `<div class="res ${cls}" style="--w:${w}%">${p}</div>` : '<div class="res">'+(why||"-")+'</div>') + count + '</td>';
   };
   let h = '<thead><tr><th>Month</th>' + cols.map(c=>`<th>${c[1]}<small>Target / Ach / ${c[3]?"Diff":"%"}</small></th>`).join("") + '</tr></thead><tbody>';
-  BS_MONTHS.forEach((m,i)=>{ xl.push([m]); h += `<tr><td class="mom-m">${m}</td>` + cols.map(c=>cells(data[i][c[0]][0], data[i][c[0]][1], c[2], c[3], c[0], m, data[i][c[0]][2])).join("") + '</tr>'; });
+  BS_MONTHS.forEach((m,i)=>{ xl.push([m]); h += `<tr><td class="mom-m">${m}</td>` + cols.map(c=>cells(data[i][c[0]][0], data[i][c[0]][1], c[2], c[3], c[0], m, data[i][c[0]][2], data[i][c[0]][3])).join("") + '</tr>'; });
   // total: only months that have actual data
   xl.push(["Total"]);
   h += '<tr><td class="mom-m">Total</td>' + cols.map(([k,,lower,isPct])=>{
@@ -5512,9 +5490,17 @@ function renderMomTable(){
     const sum = j => { const a = v.map(x=>x[j]).filter(n=>n!==null&&n!==undefined); if(!a.length) return null;
       if(k==="active") return a[a.length-1];
       const s = a.reduce((x,y)=>x+y,0); return isPct ? s/a.length : s; };
-    return cells(sum(0), sum(1), lower, isPct, k, "Total");
+    const ns = v.map(x=>x[3]).filter(Boolean);
+    const n = ns.length ? ns.reduce((p,q)=>[p[0]+q[0], p[1]+q[1]], [0,0]) : null;
+    // total % from total counts
+    return cells(sum(0), n ? n[0]/n[1]*100 : sum(1), lower, isPct, k, "Total", "", n);
   }).join("") + '</tr></tbody>';
   document.getElementById("mom-table").innerHTML = h;
+  const parts = BS_MONTHS.map(m=>{
+    const b = STORE.paymentBehaviour.filter(r=>r.bsMonth===m && r.bsFY===STATE.fy).length, f = getForecastRows(m, STATE.fy).length;
+    return (b||f) ? `<b>${m}</b>: Billing ${b?fmtNum(b):"chaina"}, Forecast ${f?fmtNum(f):"chaina"}` : "";
+  }).filter(Boolean);
+  document.getElementById("data-check").innerHTML = "Data check \u2014 " + (parts.join(" &nbsp;|&nbsp; ") || "Billing/Forecast data chaina");
   document.getElementById("mom-title").textContent = "Month on month: Target vs Achievement, " + (olt==="ALL"?"All OLT":olt) + ", FY " + STATE.fy;
   document.getElementById("mom-xlsx").onclick = ()=>{
     if(typeof XLSX==="undefined"){ showAlertModal("Excel library is still loading. Try again."); return; }
@@ -5627,7 +5613,7 @@ function renderOltBehTable(){
 
 function renderAll(){
   if(STATE.tab==="overview"){ renderOverview(); renderMomTable(); renderStaffTable(); renderSourceTable(); renderOltBehTable(); }
-  else if(STATE.tab==="summary") renderSummary();
+  else if(STATE.tab==="summary") renderExec();
   else if(STATE.tab==="weekly") renderWeekly();
   else if(STATE.tab==="monthlyreview") renderMonthlyReview();
   else if(STATE.tab==="oltperf") renderOltPerf();
@@ -6068,7 +6054,7 @@ document.addEventListener("DOMContentLoaded", init);
     if(k==="sixG") return pick(STORE.sixG).filter(sixGIsUpgraded);
     if(k==="srcInst" || k==="srcPaid") return srcRows(k==="srcInst" ? STORE.installations : STORE.paidSales, month).filter(r=>srcName(r)===who);
     if(k.startsWith("beh")) return behFor(month, who).rows.filter(r=>r.category===k.slice(3));
-    const cat = k==="retention" ? "RET" : "WIN", sm = STATE.month;
+    const cat = {retention:"RET", winback:"WIN", ns:"NS"}[k], sm = STATE.month;
     try{ return months.flatMap(m=>{ STATE.month = m; return classifyBehaviour(olt).rows.filter(r=>r.category===cat).map(r=>({month:m, ...r})); }); }
     finally{ STATE.month = sm; }
   }
@@ -6112,6 +6098,231 @@ document.addEventListener("DOMContentLoaded", init);
   });
   document.addEventListener("keydown", e=>{ if(e.key==="Escape") close(); });
 })();
+</script>
+<script>
+// ================= BILLING + FORECAST STORAGE (v2) =================
+// Browser: IndexedDB (large). Cloud: one month per set of documents, each under 1 MB.
+var bigLoaded = false;
+function idb(mode, value){
+  return new Promise((res, rej)=>{
+    const open = indexedDB.open("sg_big", 1);
+    open.onupgradeneeded = ()=> open.result.createObjectStore("s");
+    open.onerror = ()=>rej(open.error);
+    open.onsuccess = ()=>{
+      const db = open.result, tx = db.transaction("s", mode), st = tx.objectStore("s");
+      const q = value===undefined ? st.get("big") : st.put(value, "big");
+      tx.oncomplete = ()=>{ db.close(); res(q.result); };
+      tx.onerror = tx.onabort = ()=>{ db.close(); rej(tx.error); };
+    };
+  });
+}
+function bigKeys(){
+  const out = {};
+  STORE.paymentBehaviour.forEach(r=>{ if(r.bsMonth && r.bsFY) (out["billing|"+r.bsMonth+"|"+r.bsFY] ||= []).push(r); });
+  Object.entries(STORE.forecast||{}).forEach(([k,rows])=>{ if(rows.length) out["forecast|"+k] = rows; });
+  return out;
+}
+function sigOf(rows){ const t = JSON.stringify(rows); let h = 0; for(let i=0;i<t.length;i++) h = (h*31 + t.charCodeAt(i))|0; return rows.length+":"+h; }
+// a month whose rows changed gets a new time stamp (that is what "latest import wins" compares)
+function stampChanges(){
+  STORE.stamp ||= {}; STORE.sig ||= {};
+  Object.entries(bigKeys()).forEach(([k,rows])=>{ const g = sigOf(rows); if(STORE.sig[k]!==g){ STORE.sig[k]=g; STORE.stamp[k]=Date.now(); } });
+}
+saveStore = function(s){
+  dedupeStore(s);
+  if(!bigLoaded){ return; } // never overwrite saved data before it has been read
+  stampChanges();
+  const {paymentBehaviour, forecast, ...small} = s;
+  safeLSSet(LS_KEY, JSON.stringify(Object.assign(small, {paymentBehaviour:[], forecast:{}})));
+  idb("readwrite", JSON.parse(JSON.stringify({paymentBehaviour, forecast, stamp:s.stamp, sig:s.sig})))
+    .catch(()=> showAlertModal("Browser ma data save bhayena. Incognito ma chha bhane normal window ma kholnus."));
+};
+var bigReady = (async ()=>{
+  let saved = null;
+  try{ saved = await idb("readonly"); }catch(e){ console.warn("IndexedDB unavailable", e); }
+  if(saved){ Object.assign(STORE, saved); }
+  else { // first run: keep what the old storage had, marked as oldest
+    STORE.stamp = {}; STORE.sig = {};
+    Object.entries(bigKeys()).forEach(([k,rows])=>{ STORE.stamp[k]=1; STORE.sig[k]=sigOf(rows); });
+  }
+  bigLoaded = true; saveStore(STORE); populateMonthSelect(); renderImportCards(); renderAll();
+})();
+
+const enc = new TextEncoder();
+function chunkRows(rows){
+  const out = []; let cur = [], size = 0;
+  rows.forEach(r=>{ const n = enc.encode(JSON.stringify(r)).length+1;
+    if(cur.length && size+n > 700000){ out.push(cur); cur = []; size = 0; }
+    cur.push(r); size += n; });
+  out.push(cur); return out;
+}
+var bigQueue = Promise.resolve(true);
+function bigSync(){ bigQueue = bigQueue.then(bigSyncNow, bigSyncNow); return bigQueue; }
+async function bigSyncNow(){
+  await bigReady;
+  if(!fbAvailable()) return false;
+  try{
+    const F = window.__fb, snap = await F.getDocs(F.collection(F.db, FB_BATCHES_COL));
+    const docs = {}, legacy = {};
+    snap.forEach(d=>{ const x = d.data();
+      if(String(x.type).startsWith("v2_")){ const k = x.type.slice(3)+"|"+x.month+"|"+x.fy; (docs[k] ||= []).push(x); }
+      else if(x.type==="billing" && x.month) legacy["billing|"+x.month+"|"+x.fy] = x.rows||[];
+    });
+    const old = await F.getDoc(F.doc(F.db, FB_META_COL, "forecast"));
+    if(old.exists()) Object.entries(old.data().data||{}).forEach(([k,rows])=>{ legacy["forecast|"+k] = rows; });
+    const cloud = {};
+    Object.entries(docs).forEach(([k,list])=>{
+      const head = list.find(x=>x.part===0); if(!head) return;
+      const parts = list.filter(x=>x.at===head.at && x.part<head.parts).sort((a,b)=>a.part-b.part);
+      if(parts.length===head.parts) cloud[k] = {at:head.at, rows:parts.flatMap(x=>JSON.parse(x.json))};
+    });
+    stampChanges();
+    const local = bigKeys();
+    let pulled = false;
+    const take = (k, rows, at)=>{
+      const [type, m, fy] = k.split("|");
+      if(type==="billing") STORE.paymentBehaviour = STORE.paymentBehaviour.filter(r=>!(r.bsMonth===m && r.bsFY===fy)).concat(rows);
+      else STORE.forecast[m+"|"+fy] = rows;
+      STORE.stamp[k] = at; STORE.sig[k] = sigOf(rows); pulled = true;
+    };
+    for(const k of new Set([...Object.keys(local), ...Object.keys(cloud), ...Object.keys(legacy)])){
+      const c = cloud[k], l = local[k];
+      if(c && (!l || c.at > STORE.stamp[k])){ take(k, c.rows, c.at); }
+      else if(l && (!c || STORE.stamp[k] > c.at)){
+        const [type, month, fy] = k.split("|"), parts = chunkRows(l), at = STORE.stamp[k];
+        for(let i=parts.length-1; i>=0; i--){ // head (part 0) last, so a half upload is never read
+          const id = ["v2", type, month, fy.replace("/","-"), "p"+i].join("__");
+          await F.setDoc(F.doc(F.db, FB_BATCHES_COL, id), {type:"v2_"+type, month, fy, part:i, parts:parts.length, at, json:JSON.stringify(parts[i])});
+        }
+      }
+      else if(!l && !c && legacy[k] && legacy[k].length){ take(k, legacy[k], 1); }
+    }
+    if(pulled){ saveStore(STORE); populateMonthSelect(); renderImportCards(); renderAll(); }
+    return true;
+  }catch(err){ console.warn("bigSync failed", err); setSyncStatus("off", err.code||err.message); return false; }
+}
+</script>
+<script>
+var EX = {month:"", cat:"", mode:"", year:"", tab:0};
+function exCol(rows, re){ return rows.length ? Object.keys(rows[0]).find(k=>re.test(k)) : null; }
+function exCat(r){ const t = String(r["Forecasted Tenure"]||"").trim(), n = parseInt(t);
+  if(!t) return "Other"; if(/year|^y/i.test(t) || n>=12) return "Yearly"; return n+"M"; }
+function exData(month){
+  const olt = STATE.olt, ok = r=> r.bsFY===STATE.fy && (olt==="ALL"||r.OLT===olt);
+  const inM = a => a.filter(r=>ok(r) && r.bsMonth===month);
+  const paid = new Set(STORE.paidSales.map(r=>r.USERNAME));
+  const unpaid = inM(STORE.installations).filter(r=>!paid.has(r.USERNAME));
+  const renew = {}; STORE.paymentBehaviour.forEach(r=>{ (renew[r.USERNAME] ||= []).push(r); });
+  const today = new Date(); today.setHours(0,0,0,0);
+  const lost = getForecastRows(month, STATE.fy).filter(r=>{
+    if(olt!=="ALL" && r.OLT!==olt) return false;
+    const e = parseFlexDate(r["Expiry Date"]); if(!e || e>=today) return false;
+    return !(renew[r.Username]||[]).some(b=> (b.bsMonth===month && b.bsFY===STATE.fy) || parseFlexDate(b["RECENT INVOICE RENEW DATE"])>=e);
+  });
+  const sm = STATE.month; let beh; try{ STATE.month = month; beh = classifyBehaviour(olt).rows; } finally{ STATE.month = sm; }
+  const amt = c => beh.filter(r=>r.category===c);
+  const sum = (a,k) => a.reduce((x,r)=>x+toNum(r[k]),0);
+  const acc = accrualRowsFor(month, STATE.fy, olt), otr = acc.filter(r=>String(r.Rtype).toUpperCase()==="OTR");
+  const newS = inM(STORE.paidSales);
+  return {unpaid, lost, rev:[
+    ["New Sales", newS, sum(newS,"TOTAL AMT PAID")],
+    ["Retention", amt("RET"), sum(amt("RET"),"amount")],
+    ["Winback", amt("WIN"), sum(amt("WIN"),"amount")],
+    ["NS", amt("NS"), sum(amt("NS"),"amount")],
+    ["Total", [].concat(newS, amt("RET"), amt("WIN"), amt("NS")), sum(newS,"TOTAL AMT PAID")+sum(amt("RET"),"amount")+sum(amt("WIN"),"amount")+sum(amt("NS"),"amount")],
+    ["OTR", otr, sum(otr,"Amount")],
+    ["Accrual total", acc, sum(acc,"Amount")]]};
+}
+function exEsc(v){ return String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;"); }
+function exTable(rows){
+  if(!rows.length) return '<p class="small-muted">Data chaina.</p>';
+  const cols = Object.keys(rows[0]).filter(c=>c!=="bsMonth"&&c!=="bsFY");
+  const cell = (c,v)=>{ const d = /date/i.test(c) && parseFlexDate(v); return exEsc(d ? d.toLocaleDateString("en-CA") : v); };
+  return '<div class="tbl-wrap" style="overflow:auto;max-height:420px;"><table><thead><tr>'+cols.map(c=>'<th>'+exEsc(c)+'</th>').join("")+'</tr></thead><tbody>'
+    + rows.slice(0,500).map(r=>'<tr>'+cols.map(c=>'<td>'+cell(c,r[c])+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>'
+    + (rows.length>500?'<p class="small-muted">Pahilo 500 dekhaiyeko. Sabai Excel ma.</p>':'');
+}
+function exSave(rows, name){ if(typeof XLSX==="undefined"||!rows.length) return; const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), "data"); XLSX.writeFile(wb, name+".xlsx"); }
+function renderExec(){
+  const months = BS_MONTHS.filter(m=> getForecastRows(m,STATE.fy).length || [STORE.installations,STORE.paidSales,STORE.paymentBehaviour].some(a=>a.some(r=>r.bsMonth===m&&r.bsFY===STATE.fy)));
+  if(!months.includes(EX.month)) EX.month = months.includes(STATE.month) ? STATE.month : (months[months.length-1]||BS_MONTHS[0]);
+  const d = exData(EX.month);
+  const modeC = exCol(d.lost, /mode|channel|counter|online/i), yearC = exCol(d.lost, /creat/i);
+  const yr = r => { const x = parseFlexDate(r[yearC]); return x ? String(x.getFullYear()) : ""; };
+  const uniq = f => [...new Set(d.lost.map(f))].filter(Boolean).sort();
+  const sel = (key,label,opts,has) => `<label class="small-muted">${label} <select data-f="${key}" ${has?"":"disabled"}><option value="">${has?"All":"column chaina"}</option>${opts.map(o=>`<option ${EX[key]===o?"selected":""}>${exEsc(o)}</option>`).join("")}</select></label>`;
+  const lost = d.lost.filter(r=> (!EX.cat||exCat(r)===EX.cat) && (!EX.mode||!modeC||String(r[modeC])===EX.mode) && (!EX.year||!yearC||yr(r)===EX.year));
+  const head = (t,n) => `<div class="flex-between"><h3>${t}</h3><button class="btn ghost" data-x="${n}">Download Excel</button></div>`;
+  const revAll = months.map(m=>({m, rev:exData(m).rev}));
+  const parts = ["New Sales","Retention","Winback","NS"];
+  const goal = (m,n) => {
+    if(n==="Accrual total") return targetSumFor(STATE.olt, m, "revenue") || null;
+    if(n==="Total"){ const v = parts.map(x=>goal(m,x)); return v.every(x=>x!==null) ? v.reduce((p,q)=>p+q,0) : null; }
+    const v = ((TARGETS.revSplit||{})[STATE.fy+"|"+STATE.olt+"|"+m]||{})[n];
+    return v===undefined ? auto(m,n) : v;
+  };
+  // Rs target from the existing targets (a typed value overrides this)
+  const auto = (m,n) => {
+    const olt = STATE.olt;
+    if(n==="Retention"){ // what is left of the official revenue target
+      const rev = targetSumFor(olt, m, "revenue"), other = ["New Sales","Winback","NS"].map(x=>goal(m,x));
+      if(!rev || other.some(x=>x===null)) return null;
+      const left = rev - other.reduce((p,q)=>p+q,0);
+      return left>0 ? left : null;
+    }
+    if(n==="New Sales"){
+      const here = STORE.paidSales.filter(r=>r.bsFY===STATE.fy && (olt==="ALL"||r.OLT===olt));
+      const use = here.some(r=>r.bsMonth===m) ? here.filter(r=>r.bsMonth===m) : here;
+      const count = targetSumFor(olt, m, "installation");
+      return use.length && count ? count * use.reduce((q,r)=>q+toNum(r["TOTAL AMT PAID"]),0)/use.length : null;
+    }
+    const pct = n==="Winback" ? targetSumFor(olt,m,"winback") : n==="NS" ? 7 : null;
+    const due = getForecastRows(m, STATE.fy).filter(r=>olt==="ALL"||r.OLT===olt).reduce((q,r)=>q+toNum(r["Forecasted Revenue"]),0);
+    return pct && due ? due*pct/100 : null;
+  };
+  const R = v => fmtNum(Math.round(v));
+  const gapText = g => `<span style="font-weight:700;color:${g<0?"#b91c1c":"#15803d"}">Gap ${g<0?"-":"+"}${R(Math.abs(g))}</span>`;
+  const cell = (m,x) => {
+    const n = x[0], t = goal(m,n), has = x[1].length;
+    const top = (n==="Total"||n==="Accrual total") ? "Target "+(t===null?"-":R(t))
+      : `Target <input type="number" min="0" data-m="${m}" data-n="${n}" value="${((TARGETS.revSplit||{})[STATE.fy+"|"+STATE.olt+"|"+m]||{})[n] ?? ""}" placeholder="${t===null?"":Math.round(t)}" style="width:105px;">`;
+    return `<td>${top}<br><b>Uthyo ${has?R(x[2]):"-"}</b><br>${t!==null&&has?gapText(x[2]-t):"Gap -"}</td>`;
+  };
+  const totals = d.rev.map((x,i)=>{
+    const has = revAll.filter(a=>a.rev[i][1].length), both = has.filter(a=>goal(a.m,x[0])!==null);
+    return {v:has.reduce((q,a)=>q+a.rev[i][2],0), t:both.reduce((q,a)=>q+goal(a.m,x[0]),0), g:both.reduce((q,a)=>q+a.rev[i][2]-goal(a.m,x[0]),0), k:both.length};
+  });
+  const revHtml = '<p class="small-muted">Auto target: Retention = Revenue target \u2212 (New Sales + Winback + NS); Winback/NS = tyo % \u00d7 mahina ko Forecasted Revenue; New Sales = installation target \u00d7 average paid amount. Box ma Rs halyo bhane tyahi target huncha. Gap = Uthyo \u2212 Target.</p><div class="tbl-wrap" style="overflow:auto;"><table><thead><tr><th>Month</th>'+d.rev.map(x=>'<th>'+x[0]+' (Rs)</th>').join("")+'</tr></thead><tbody>'
+    + revAll.map(a=>'<tr><td><b>'+a.m+'</b></td>'+a.rev.map(x=>cell(a.m,x)).join("")+'</tr>').join("")
+    + '<tr><td><b>Total</b></td>'+totals.map(x=>`<td>Target ${x.k?R(x.t):"-"}<br><b>Uthyo ${R(x.v)}</b><br>${x.k?gapText(x.g):"Gap -"}</td>`).join("")+'</tr></tbody></table></div>';
+  const card = (t,n,sub) => `<div class="panel" style="flex:1;min-width:170px;margin:0;"><div class="small-muted">${t}</div><div style="font-size:24px;font-weight:800;">${n}</div><div class="small-muted">${sub}</div></div>`;
+  const byOlt = a => OLTS.map(o=>o+": "+a.filter(r=>(r.OLT||r.olt||r.Olt)===o).length).join(" · ");
+  const root = document.getElementById("ex-root");
+  root.innerHTML = `<div style="position:sticky;top:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;padding:8px 0;">${["New Unpaid","Non-Retained","Revenue","Dashboard"].map((t,i)=>`<button class="btn ${i===EX.tab?"":"ghost"}" data-t="${i}">${t}</button>`).join("")}</div><p><label>Month <select data-f="month">${months.map(m=>`<option ${m===EX.month?"selected":""}>${m}</option>`).join("")}</select></label></p>
+    <div class="panel">${head("1. New unpaid users ("+d.unpaid.length+")","unpaid")}${exTable(d.unpaid)}</div>
+    <div class="panel">${head("2. Non-retained customers ("+lost.length+")","lost")}
+      <p>${sel("cat","Category",uniq(exCat),true)} ${sel("mode","Previous payment mode",modeC?uniq(r=>String(r[modeC]||"")):[],!!modeC)} ${sel("year","Created year",yearC?uniq(yr):[],!!yearC)}</p>${exTable(lost)}</div>
+    <div class="panel">${head("3. Revenue, month wise","rev")}${revHtml}</div>
+    <div class="panel"><h3>4. Dashboard: ${EX.month}</h3><div style="display:flex;gap:10px;flex-wrap:wrap;">
+      ${card("New unpaid",d.unpaid.length,byOlt(d.unpaid))}${card("Non-retained",d.lost.length,byOlt(d.lost))}
+      ${d.rev.slice(0,4).map(x=>card(x[0]+" users",fmtNum(x[1].length),byOlt(x[1]))).join("")}</div></div>`;
+  const panels = [...root.children].filter(c=>c.classList.contains("panel"));
+  const show = ()=>{ panels.forEach((p,i)=> p.style.display = i===EX.tab ? "" : "none");
+    root.querySelectorAll("[data-t]").forEach((b,i)=> b.className = "btn"+(i===EX.tab?"":" ghost")); };
+  root.querySelectorAll("[data-t]").forEach(b=> b.onclick = ()=>{ EX.tab = +b.dataset.t; show(); });
+  show();
+  root.querySelectorAll("select").forEach(e=> e.onchange = ()=>{ EX[e.dataset.f] = e.value; if(e.dataset.f==="month") EX.cat=EX.mode=EX.year=""; renderExec(); });
+  root.querySelectorAll("input[data-n]").forEach(inp=> inp.onchange = ()=>{
+    const k = STATE.fy+"|"+STATE.olt+"|"+inp.dataset.m, all = (TARGETS.revSplit ||= {}), row = (all[k] ||= {});
+    if(inp.value==="") delete row[inp.dataset.n]; else row[inp.dataset.n] = Number(inp.value);
+    TARGETS.version = (TARGETS.version||1)+1; // newer than the cloud copy, so sync keeps it
+    saveTargets(TARGETS); fbSaveMeta("targets", {data: TARGETS}); renderExec();
+  });
+  root.querySelectorAll("[data-x]").forEach(b=> b.onclick = ()=>{
+    const n = b.dataset.x;
+    exSave(n==="unpaid" ? d.unpaid : n==="lost" ? lost : revAll.map(a=>Object.fromEntries([["Month",a.m]].concat(a.rev.flatMap(x=>{ const t = goal(a.m,x[0]); return [[x[0]+" Target", t===null?"":t], [x[0]+" Uthyo", x[2]], [x[0]+" Gap", t!==null&&x[1].length ? x[2]-t : ""]]; })))), n+"_"+EX.month);
+  });
+}
 </script>
 <style>
 .dd-panel > .flex-between{cursor:pointer;}
